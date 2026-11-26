@@ -45,4 +45,19 @@ class VideoChaptersDebugFakeTest {
         assertThat(VideoChaptersDebugFake.effectiveSegments(emptyList(), 0L)).isEmpty()
         assertThat(VideoChaptersDebugFake.effectiveSegments(emptyList(), -1L)).isEmpty()
     }
+
+    @Test
+    fun `findSegmentAt hits containing segment and extends last to end`() {
+        val segments =
+            listOf(
+                VideoChapterSegment(60_000L, 120_000L, "A"),
+                VideoChapterSegment(120_000L, 180_000L, "B"),
+            )
+
+        assertThat(VideoChaptersDebugFake.findSegmentAt(segments, 30_000L)).isNull()
+        assertThat(VideoChaptersDebugFake.findSegmentAt(segments, 90_000L)?.content).isEqualTo("A")
+        assertThat(VideoChaptersDebugFake.findSegmentAt(segments, 120_000L)?.content).isEqualTo("B")
+        assertThat(VideoChaptersDebugFake.findSegmentAt(segments, 240_000L)?.content).isEqualTo("B")
+        assertThat(VideoChaptersDebugFake.findSegmentAt(emptyList(), 0L)).isNull()
+    }
 }

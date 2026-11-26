@@ -7,10 +7,12 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.frost819.newbv.BuildConfig
 import dev.frost819.newbv.app.data.VideoInfoRepository
 import dev.frost819.newbv.app.entity.player.VideoAspectRatio
 import dev.frost819.newbv.app.entity.player.VideoListItem
 import dev.frost819.newbv.app.ui.action.player.MediaProfileSettingAction
+import dev.frost819.newbv.app.ui.component.player.VideoChaptersDebugFake
 import dev.frost819.newbv.app.ui.component.settings.displayName
 import dev.frost819.newbv.app.ui.state.player.MediaProfileState
 import dev.frost819.newbv.app.ui.state.player.PlayerState
@@ -1513,9 +1515,15 @@ class PlayerViewModel
             val base = player.debugInfo
             if (!Prefs.debugChapterStats) return base
             val duration = player.duration
-            val chapters = _uiState.value.chapters
-            if (duration <= 0L || chapters.isEmpty()) return base
-            val segments = VideoChapters.normalize(chapters, duration)
+            if (duration <= 0L) return base
+            val normalized = VideoChapters.normalize(_uiState.value.chapters, duration)
+            val segments =
+                if (BuildConfig.VIDEO_CHAPTERS_DEBUG) {
+                    VideoChaptersDebugFake.effectiveSegments(normalized, duration)
+                } else {
+                    normalized
+                }
+            if (segments.isEmpty()) return base
             val current = VideoChaptersDebugFake.findSegmentAt(segments, player.currentPosition)
             val index = current?.let { segments.indexOf(it) }?.plus(1) ?: 0
             return base + "\n章节: $index/${segments.size} ${current?.content.orEmpty()}"
