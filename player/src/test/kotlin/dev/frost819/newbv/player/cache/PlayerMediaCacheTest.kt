@@ -7,7 +7,6 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.SimpleCache
 import com.google.common.truth.Truth.assertThat
 import io.mockk.every
-import io.mockk.inOrder
 import io.mockk.mockk
 import io.mockk.verify
 import org.junit.jupiter.api.Test
@@ -128,7 +127,7 @@ class PlayerMediaCacheTest {
         val cacheDir = File(tempDir, PlayerMediaCache.CACHE_DIR_NAME).apply { mkdirs() }
         val staleFile = File(cacheDir, "0.v3.exo").apply { writeText("cached") }
         val createdCaches = mutableListOf<SimpleCache>()
-        val deleter = mockk<(File, DatabaseProvider) -> Unit>(relaxed = true)
+        val events = mutableListOf<String>()
         val cache =
             PlayerMediaCache(
                 cacheDir = cacheDir,
@@ -137,10 +136,15 @@ class PlayerMediaCacheTest {
                 cacheCreator = { _, _, _ ->
                     mockk<SimpleCache>(relaxed = true).also {
                         every { it.cacheSpace } returns 6L
+                        every { it.release() } answers { events += "release" }
                         createdCaches += it
                     }
                 },
-                cacheDeleter = deleter,
+                cacheDeleter = { dir, db ->
+                    assertThat(dir).isEqualTo(cacheDir)
+                    assertThat(db).isSameInstanceAs(databaseProvider)
+                    events += "delete"
+                },
             )
 
         val session1 = cache.wrap(upstreamFactory)
@@ -149,10 +153,7 @@ class PlayerMediaCacheTest {
 
         cache.clear()
 
-        inOrder(createdCaches[0], deleter) {
-            verify { createdCaches[0].release() }
-            verify { deleter.invoke(cacheDir, databaseProvider) }
-        }
+        assertThat(events).containsExactly("release", "delete").inOrder()
         assertThat(staleFile.exists()).isFalse()
 
         val session2 = cache.wrap(upstreamFactory)
