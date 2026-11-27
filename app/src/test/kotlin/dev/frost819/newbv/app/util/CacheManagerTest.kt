@@ -330,6 +330,29 @@ class CacheManagerTest {
     }
 
     @Test
+    fun `checkCache does not evict cacheDirs when only mediaCacheDir exceeds threshold`() {
+        // 通用缓存（100KB）远低于阈值（1MB），仅媒体缓存（5MB）超阈值时不得误清通用缓存
+        thresholdMb = 1
+        val dirA = File(tempDir, "cache_a")
+        val mediaDir = File(tempDir, "player_media_cache")
+        val imageFile = createFile(dirA, "img.bin", 100 * 1024, ageMs = 10_000)
+        val mediaFile = createFile(mediaDir, "vod.exo", 5 * 1024 * 1024, ageMs = 100_000)
+        val manager =
+            CacheManager(
+                cacheDirs = listOf(dirA),
+                thresholdMb = { thresholdMb },
+                autoCleanEnabled = { autoCleanEnabled },
+                mediaCacheDir = mediaDir,
+            )
+
+        val freed = manager.checkCache()
+
+        assertThat(freed).isEqualTo(0L)
+        assertThat(imageFile.exists()).isTrue()
+        assertThat(mediaFile.exists()).isTrue()
+    }
+
+    @Test
     fun `clearAll delegates media cache deletion to clearMediaCache callback`() {
         val dirA = File(tempDir, "cache_a")
         val mediaDir = File(tempDir, "player_media_cache")

@@ -67,6 +67,29 @@ class ExoMediaPlayer(
         private const val BEHIND_LIVE_WINDOW_RECOVER_WINDOW_MS = 15_000L
         private const val BEHIND_LIVE_WINDOW_RECOVER_MIN_INTERVAL_MS = 1_200L
         private const val BEHIND_LIVE_WINDOW_MAX_RECOVERS = 2
+
+        /**
+         * 判断播放地址是否为 HLS（`.m3u8`）流，剥离 fragment 与 query 后判定。
+         */
+        internal fun isHlsUrl(url: String): Boolean =
+            url
+                .substringBefore('#')
+                .substringBefore('?')
+                .trim()
+                .lowercase(Locale.US)
+                .endsWith(".m3u8")
+
+        /**
+         * 根据流类型与会话缓存配置选择数据源工厂。
+         *
+         * HLS（`.m3u8`）或显式禁用缓存的会话始终走直连上游工厂。
+         */
+        internal fun selectDataSourceFactory(
+            isHls: Boolean,
+            enableMediaCache: Boolean,
+            upstream: DataSource.Factory,
+            cached: DataSource.Factory,
+        ): DataSource.Factory = if (isHls || !enableMediaCache) upstream else cached
     }
 
     /** ExoPlayer 实例，在 [initPlayer] 中创建 */
@@ -195,13 +218,7 @@ class ExoMediaPlayer(
     ): String {
         if (videoUrl != null && audioUrl != null) return "DASH"
         val url = videoUrl ?: return "Unknown"
-        val isHls =
-            url
-                .substringBefore('?')
-                .trim()
-                .lowercase(Locale.US)
-                .endsWith(".m3u8")
-        return if (isHls) "HLS" else "FLV"
+        return if (isHlsUrl(url)) "HLS" else "FLV"
     }
 
     /**
@@ -217,12 +234,7 @@ class ExoMediaPlayer(
      * 点播（DASH / FLV / progressive）走 [dataSourceFactory]，按容量档位边播边缓存。
      */
     private fun createMediaSource(url: String): MediaSource {
-        val isHls =
-            url
-                .substringBefore('?')
-                .trim()
-                .lowercase(Locale.US)
-                .endsWith(".m3u8")
+        val isHls = isHlsUrl(url)
         val factory = resolvedDataSourceFactory(isHls)
         return if (isHls) {
             HlsMediaSource
@@ -241,7 +253,7 @@ class ExoMediaPlayer(
      * HLS（`.m3u8`）或显式禁用缓存的会话始终走直连上游工厂。
      */
     internal fun resolvedDataSourceFactory(isHls: Boolean): DataSource.Factory =
-        if (isHls || !options.enableMediaCache) upstreamDataSourceFactory else dataSourceFactory
+        selectDataSourceFactory(isHls, options.enableMediaCache, upstreamDataSourceFactory, dataSourceFactory)
 
     override fun prepare() {
         mMediaSource?.let {

@@ -84,7 +84,10 @@ class CacheManager(
         if (!autoCleanEnabled()) return 0L
         val thresholdBytes = thresholdMb().toBytes()
         if (thresholdBytes <= 0L) return 0L // 不限制
-        if (cacheSize() <= thresholdBytes) return 0L
+        // 仅依据通用缓存（cacheDirs）自身大小判定超限：播放媒体缓存另有独立容量与淘汰器，
+        // 避免媒体缓存高于通用阈值时把图片/更新缓存误清空到 0 字节
+        val managedSize = cacheDirs.sumOf { folderSize(it) }
+        if (managedSize <= thresholdBytes) return 0L
         return evictLru(
             cacheDirs,
             (thresholdBytes * CLEAN_TARGET_RATIO).toLong(),

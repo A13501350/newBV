@@ -40,13 +40,16 @@ class PlayerMediaCache internal constructor(
     private val databaseProvider: DatabaseProvider,
     private val capacityMb: () -> Int,
     private val cacheCreator: (File, Long, DatabaseProvider) -> SimpleCache,
+    private val cacheDeleter: (File, DatabaseProvider) -> Unit = { dir, db ->
+        SimpleCache.delete(dir, db)
+    },
 ) {
     /**
      * 显式传入目录、索引库与容量提供者构造（用于测试或自定义存储路径）。
      *
      * @param cacheDir 缓存目录（位于应用 cacheDir 下，见 [CACHE_DIR_NAME]）。
      * @param databaseProvider 分片索引数据库提供者（与图片缓存等共用磁盘时互不影响）。
-     * @param capacityMb 容量档位（MB）提供者，0 = 关闭；每次加载数据源时读取最新值。
+     * @param capacityMb 容量档位（MB）提供者，0 = 关闭；每次创建播放会话时锁定。
      */
     constructor(
         cacheDir: File,
@@ -85,22 +88,24 @@ class PlayerMediaCache internal constructor(
     /**
      * 用缓存数据源工厂包裹上游工厂。
      *
-     * 返回惰性解析的 [DataSource.Factory]：在 ExoPlayer 后台加载线程调用
-     * `createDataSource()` 时才触发 [currentCache] 的磁盘/SQLite 初始化或释放，
-     * 避免在主线程构造播放器时发生磁盘 I/O 卡顿。
+     * 在创建播放会话（调用本方法）时捕获一次 [capacityMb] 并锁定为会话级档位，
+     * 兑现「档位变更在下一个播放会话生效」，避免播放中途修改设置释放正在写入的
+     * [SimpleCache]。实际打开/释放 [SimpleCache] 仍延后到 ExoPlayer 后台线程
+     * 调用 `createDataSource()` 时执行，避免主线程 I/O 卡顿。
      *
-     * 缓存开启（档位 > 0）时使用 [CacheDataSource]：读命中走磁盘、未命中回源并写入缓存；
+     * 缓存开启（会话档位 > 0）时使用 [CacheDataSource]：读命中走磁盘、未命中回源并写入缓存；
      * 缓存关闭或初始化失败时直接委托 [upstream]，播放行为不变。
      *
      * @param upstream 上游数据源工厂（网络加载）。
      * @return 包裹后的数据源工厂。
      */
     fun wrap(upstream: DataSource.Factory): DataSource.Factory {
+        val sessionCapacityMb = capacityMb().coerceAtLeast(0)
         val lock = Any()
         var cachedInstance: SimpleCache? = null
         var cachedFactory: CacheDataSource.Factory? = null
         return DataSource.Factory {
-            val simpleCache = currentCache() ?: return@Factory upstream.createDataSource()
+            val simpleCache = currentCache(sessionCapacityMb) ?: return@Factory upstream.createDataSource()
             val factory =
                 synchronized(lock) {
                     val existing = cachedFactory
@@ -126,12 +131,14 @@ class PlayerMediaCache internal constructor(
     /**
      * 清空全部已缓存媒体分片并释放底层 [SimpleCache] 实例。
      *
-     * 必须通过本方法而非外部直接删文件清理目录，保证 [SimpleCache] 内存索引、
-     * 已用字节计数与磁盘文件一致；后续新播放会话按需重建缓存实例。
+     * 先释放存活中的 [SimpleCache] 文件锁，再经 `SimpleCache.delete` 一并移除
+     * 磁盘分片与 SQLite 索引表，并兜底清理目录残余，保证内存与磁盘索引一致。
+     * 应在无活跃播放会话的设置清理路径中从 IO 线程调用。
      */
     @Synchronized
     fun clear() {
         releaseHeldCache()
+        runCatching { cacheDeleter(cacheDir, databaseProvider) }
         runCatching {
             if (cacheDir.exists()) {
                 cacheDir.listFiles()?.forEach { it.deleteRecursively() }
@@ -140,20 +147,18 @@ class PlayerMediaCache internal constructor(
     }
 
     /**
-     * 取当前可用的 [SimpleCache]，按需创建 / 重建。
+     * 取指定会话档位 [sessionCapacityMb] 对应的 [SimpleCache]，按需创建 / 重建。
      *
-     * 首次创建涉及磁盘与数据库 I/O；容量档位变化时先释放旧实例再按新容量重建
-     * （正在使用旧实例的播放会话会因读缓存失败自动回退上游，不中断播放）。
+     * 首次创建涉及磁盘与数据库 I/O；容量档位变化时先释放旧实例再按新容量重建。
      */
     @Synchronized
-    private fun currentCache(): SimpleCache? {
-        val mb = capacityMb().coerceAtLeast(0)
-        if (mb <= 0) {
-            // 关闭：释放实例（同目录双实例会锁冲突，重建前也必须先释放）
+    private fun currentCache(sessionCapacityMb: Int): SimpleCache? {
+        if (sessionCapacityMb <= 0) {
+            // 关闭：释放旧实例（同目录双实例会锁冲突，重建前也必须先释放）
             releaseHeldCache()
             return null
         }
-        val capacityBytes = mb.toLong() * BYTES_PER_MB
+        val capacityBytes = sessionCapacityMb.toLong() * BYTES_PER_MB
         if (cache != null && cacheCapacityBytes == capacityBytes) return cache
         releaseHeldCache()
         // SimpleCache 初始化可能因目录不可写等磁盘问题失败；降级为不缓存，
