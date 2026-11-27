@@ -6,9 +6,11 @@ package dev.frost819.newbv.player
  * @param userAgent 自定义 User-Agent，用于 HTTP 请求
  * @param referer 自定义 Referer，用于 B 站防盗链验证
  * @param enableSoftwareVideoDecoder 是否强制使用软件视频解码（用于不支持硬解的编码）
+ * @param enableMediaCache 是否启用磁盘边播边缓存（点播默认为 true；直播流应设为 false 以免实时流刷爆磁盘）
  */
 data class VideoPlayerOptions(
     val userAgent: String? = null,
     val referer: String? = null,
     val enableSoftwareVideoDecoder: Boolean = false,
+    val enableMediaCache: Boolean = true,
 )

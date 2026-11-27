@@ -33,6 +33,10 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.OutlinedButton
 import androidx.tv.material3.Switch
 import androidx.tv.material3.Text
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
+import dagger.hilt.android.EntryPointAccessors
+import dagger.hilt.components.SingletonComponent
 import dev.frost819.newbv.app.ui.component.settings.SettingListItem
 import dev.frost819.newbv.app.ui.component.settings.SettingsMenuSelectItem
 import dev.frost819.newbv.app.ui.screen.settings.SettingsMenuNavItem
@@ -40,9 +44,16 @@ import dev.frost819.newbv.app.util.CacheManager
 import dev.frost819.newbv.core.focus.touchClickable
 import dev.frost819.newbv.core.log.CrashHandler
 import dev.frost819.newbv.data.datastore.Prefs
+import dev.frost819.newbv.player.cache.PlayerMediaCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.File
+
+@EntryPoint
+@InstallIn(SingletonComponent::class)
+internal interface StorageSettingEntryPoint {
+    fun playerMediaCache(): PlayerMediaCache
+}
 
 /** 缓存阈值可选项（MB），0 表示不限制。 */
 private val CACHE_THRESHOLD_OPTIONS = listOf(50, 100, 200, 500, CacheManager.THRESHOLD_UNLIMITED)
@@ -61,7 +72,21 @@ private val PLAYBACK_CACHE_OPTIONS = listOf(0, 256, 512, 1024)
 fun StorageSetting(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val cacheManager = remember { CacheManager(context) }
+    val playerMediaCache =
+        remember(context) {
+            runCatching {
+                EntryPointAccessors
+                    .fromApplication(context.applicationContext, StorageSettingEntryPoint::class.java)
+                    .playerMediaCache()
+            }.getOrNull()
+        }
+    val cacheManager =
+        remember(context, playerMediaCache) {
+            CacheManager(
+                context = context,
+                clearMediaCache = playerMediaCache?.let { cache -> { cache.clear() } },
+            )
+        }
 
     var loading by remember { mutableStateOf(false) }
     var cacheSize by remember { mutableLongStateOf(0L) }

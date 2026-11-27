@@ -35,11 +35,32 @@ import java.util.Locale
  * @param capacityMb 容量档位（MB）提供者，0 = 关闭；每次创建播放器时读取最新值。
  */
 @OptIn(UnstableApi::class)
-class PlayerMediaCache(
+class PlayerMediaCache internal constructor(
     private val cacheDir: File,
     private val databaseProvider: DatabaseProvider,
     private val capacityMb: () -> Int,
+    private val cacheCreator: (File, Long, DatabaseProvider) -> SimpleCache,
 ) {
+    /**
+     * 显式传入目录、索引库与容量提供者构造（用于测试或自定义存储路径）。
+     *
+     * @param cacheDir 缓存目录（位于应用 cacheDir 下，见 [CACHE_DIR_NAME]）。
+     * @param databaseProvider 分片索引数据库提供者（与图片缓存等共用磁盘时互不影响）。
+     * @param capacityMb 容量档位（MB）提供者，0 = 关闭；每次加载数据源时读取最新值。
+     */
+    constructor(
+        cacheDir: File,
+        databaseProvider: DatabaseProvider,
+        capacityMb: () -> Int,
+    ) : this(
+        cacheDir = cacheDir,
+        databaseProvider = databaseProvider,
+        capacityMb = capacityMb,
+        cacheCreator = { dir, capacityBytes, db ->
+            SimpleCache(dir, LeastRecentlyUsedCacheEvictor(capacityBytes), db)
+        },
+    )
+
     /**
      * 从 Android [Context] 构建（[PlayerModule] 使用）。
      *
@@ -64,20 +85,58 @@ class PlayerMediaCache(
     /**
      * 用缓存数据源工厂包裹上游工厂。
      *
-     * 缓存开启（档位 > 0）时返回 [CacheDataSource] 工厂：读命中走磁盘、未命中回源
-     * 并写入缓存；缓存关闭或初始化失败时原样返回 [upstream]，播放行为不变。
+     * 返回惰性解析的 [DataSource.Factory]：在 ExoPlayer 后台加载线程调用
+     * `createDataSource()` 时才触发 [currentCache] 的磁盘/SQLite 初始化或释放，
+     * 避免在主线程构造播放器时发生磁盘 I/O 卡顿。
+     *
+     * 缓存开启（档位 > 0）时使用 [CacheDataSource]：读命中走磁盘、未命中回源并写入缓存；
+     * 缓存关闭或初始化失败时直接委托 [upstream]，播放行为不变。
      *
      * @param upstream 上游数据源工厂（网络加载）。
      * @return 包裹后的数据源工厂。
      */
     fun wrap(upstream: DataSource.Factory): DataSource.Factory {
-        val simpleCache = currentCache() ?: return upstream
-        return CacheDataSource
-            .Factory()
-            .setCache(simpleCache)
-            .setCacheKeyFactory(CACHE_KEY_FACTORY)
-            .setUpstreamDataSourceFactory(upstream)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        val lock = Any()
+        var cachedInstance: SimpleCache? = null
+        var cachedFactory: CacheDataSource.Factory? = null
+        return DataSource.Factory {
+            val simpleCache = currentCache() ?: return@Factory upstream.createDataSource()
+            val factory =
+                synchronized(lock) {
+                    val existing = cachedFactory
+                    if (cachedInstance === simpleCache && existing != null) {
+                        existing
+                    } else {
+                        CacheDataSource
+                            .Factory()
+                            .setCache(simpleCache)
+                            .setCacheKeyFactory(CACHE_KEY_FACTORY)
+                            .setUpstreamDataSourceFactory(upstream)
+                            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                            .also {
+                                cachedInstance = simpleCache
+                                cachedFactory = it
+                            }
+                    }
+                }
+            factory.createDataSource()
+        }
+    }
+
+    /**
+     * 清空全部已缓存媒体分片并释放底层 [SimpleCache] 实例。
+     *
+     * 必须通过本方法而非外部直接删文件清理目录，保证 [SimpleCache] 内存索引、
+     * 已用字节计数与磁盘文件一致；后续新播放会话按需重建缓存实例。
+     */
+    @Synchronized
+    fun clear() {
+        releaseHeldCache()
+        runCatching {
+            if (cacheDir.exists()) {
+                cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+            }
+        }
     }
 
     /**
@@ -97,18 +156,19 @@ class PlayerMediaCache(
         val capacityBytes = mb.toLong() * BYTES_PER_MB
         if (cache != null && cacheCapacityBytes == capacityBytes) return cache
         releaseHeldCache()
-        cacheCapacityBytes = capacityBytes
         // SimpleCache 初始化可能因目录不可写等磁盘问题失败；降级为不缓存，
         // 不能让播放器跟着挂
-        cache =
-            runCatching {
-                SimpleCache(cacheDir, LeastRecentlyUsedCacheEvictor(capacityBytes), databaseProvider)
-            }.getOrNull()
+        val created = runCatching { cacheCreator(cacheDir, capacityBytes, databaseProvider) }.getOrNull()
+        if (created != null) {
+            cache = created
+            cacheCapacityBytes = capacityBytes
+        }
         return cache
     }
 
-    /** 释放当前持有的实例（若存在）。 */
+    /** 释放当前持有的实例（若存在）并重置容量记录。 */
     private fun releaseHeldCache() {
+        cacheCapacityBytes = Long.MIN_VALUE
         val held = cache ?: return
         cache = null
         runCatching { held.release() }

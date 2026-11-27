@@ -16,6 +16,7 @@ class VideoPlayerOptionsTest {
         assertThat(options.userAgent).isNull()
         assertThat(options.referer).isNull()
         assertThat(options.enableSoftwareVideoDecoder).isFalse()
+        assertThat(options.enableMediaCache).isTrue()
     }
 
     @Test
@@ -25,11 +26,13 @@ class VideoPlayerOptionsTest {
                 userAgent = "Mozilla/5.0",
                 referer = "https://www.bilibili.com",
                 enableSoftwareVideoDecoder = true,
+                enableMediaCache = false,
             )
 
         assertThat(options.userAgent).isEqualTo("Mozilla/5.0")
         assertThat(options.referer).isEqualTo("https://www.bilibili.com")
         assertThat(options.enableSoftwareVideoDecoder).isTrue()
+        assertThat(options.enableMediaCache).isFalse()
     }
 
     @Test

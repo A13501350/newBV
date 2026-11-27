@@ -159,6 +159,8 @@ class LivePlayerViewModel
                 VideoPlayerOptions(
                     userAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
                     referer = "https://live.bilibili.com",
+                    // 直播流（含 FLV / fMP4 / HLS）转瞬即逝且路径可跨场次复用，禁止写入点播磁盘缓存
+                    enableMediaCache = false,
                 )
             videoPlayer = exoPlayerFactory.create(context, options)
             videoPlayer?.setPlayerEventListener(videoPlayerListener)

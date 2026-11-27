@@ -284,4 +284,72 @@ class CacheManagerTest {
         assertThat(dirA.exists()).isTrue()
         assertThat(dirB.exists()).isTrue()
     }
+
+    // ===== 播放媒体缓存联动 =====
+
+    @Test
+    fun `cacheSize includes mediaCacheDir alongside cacheDirs`() {
+        val dirA = File(tempDir, "cache_a")
+        val mediaDir = File(tempDir, "player_media_cache")
+        createFile(dirA, "img.bin", 100)
+        createFile(mediaDir, "seg.exo", 250)
+        val manager =
+            CacheManager(
+                cacheDirs = listOf(dirA),
+                thresholdMb = { thresholdMb },
+                autoCleanEnabled = { autoCleanEnabled },
+                mediaCacheDir = mediaDir,
+            )
+
+        assertThat(manager.cacheSize()).isEqualTo(350L)
+    }
+
+    @Test
+    fun `checkCache evicts only cacheDirs and leaves mediaCacheDir untouched`() {
+        // 即使播放媒体缓存自身超过通用阈值，也不能被 checkCache 按普通缓存删掉
+        thresholdMb = 1
+        val dirA = File(tempDir, "cache_a")
+        val mediaDir = File(tempDir, "player_media_cache")
+        val oldImage = createFile(dirA, "old_img.bin", 600 * 1024, ageMs = 10_000)
+        val newImage = createFile(dirA, "new_img.bin", 600 * 1024, ageMs = 0)
+        val mediaFile = createFile(mediaDir, "vod.exo", 5 * 1024 * 1024, ageMs = 100_000)
+        val manager =
+            CacheManager(
+                cacheDirs = listOf(dirA),
+                thresholdMb = { thresholdMb },
+                autoCleanEnabled = { autoCleanEnabled },
+                mediaCacheDir = mediaDir,
+            )
+
+        val freed = manager.checkCache()
+
+        assertThat(freed).isEqualTo(600L * 1024L)
+        assertThat(oldImage.exists()).isFalse()
+        assertThat(newImage.exists()).isTrue()
+        assertThat(mediaFile.exists()).isTrue()
+    }
+
+    @Test
+    fun `clearAll delegates media cache deletion to clearMediaCache callback`() {
+        val dirA = File(tempDir, "cache_a")
+        val mediaDir = File(tempDir, "player_media_cache")
+        createFile(dirA, "img.bin", 100)
+        val mediaFile = createFile(mediaDir, "vod.exo", 200)
+        var callbackInvoked = 0
+        val manager =
+            CacheManager(
+                cacheDirs = listOf(dirA),
+                thresholdMb = { thresholdMb },
+                autoCleanEnabled = { autoCleanEnabled },
+                mediaCacheDir = mediaDir,
+                clearMediaCache = { callbackInvoked++ },
+            )
+
+        manager.clearAll()
+
+        assertThat(dirA.listFiles()).isEmpty()
+        assertThat(callbackInvoked).isEqualTo(1)
+        // 由回调负责安全释放 SimpleCache 后清理，不应直接删底层文件
+        assertThat(mediaFile.exists()).isTrue()
+    }
 }

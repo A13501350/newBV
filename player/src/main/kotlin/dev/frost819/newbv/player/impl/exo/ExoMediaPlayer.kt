@@ -106,15 +106,19 @@ class ExoMediaPlayer(
             options.userAgent?.let { setUserAgent(it) }
         }
 
-    private val upstreamDataSourceFactory = DefaultDataSource.Factory(context, httpDataSourceFactory)
+    internal val upstreamDataSourceFactory = DefaultDataSource.Factory(context, httpDataSourceFactory)
 
     /**
-     * 数据源工厂：注入了 [mediaCache] 且缓存开启（档位 > 0）时经
-     * [PlayerMediaCache.wrap] 包裹为 CacheDataSource（规范化 key + LRU 容量淘汰）；
-     * 缓存关闭（档位 0）或未注入时直接透传上游工厂。
+     * 数据源工厂：点播且注入了 [mediaCache]（[VideoPlayerOptions.enableMediaCache] = true）时
+     * 经 [PlayerMediaCache.wrap] 包裹为惰性 CacheDataSource；直播（`enableMediaCache = false`）
+     * 或未注入时直接透传上游工厂。
      */
-    private val dataSourceFactory: DataSource.Factory =
-        mediaCache?.wrap(upstreamDataSourceFactory) ?: upstreamDataSourceFactory
+    internal val dataSourceFactory: DataSource.Factory =
+        if (options.enableMediaCache) {
+            mediaCache?.wrap(upstreamDataSourceFactory) ?: upstreamDataSourceFactory
+        } else {
+            upstreamDataSourceFactory
+        }
 
     init {
         initPlayer()
@@ -208,9 +212,9 @@ class ExoMediaPlayer(
      * 因此对 `.m3u8` URL 使用 [HlsMediaSource] 并通过自定义 [HlsPlaylistParserFactory]
      * 剥离该标签；其余格式（DASH / FLV / progressive）走 [DefaultMediaSourceFactory]。
      *
-     * 直播 HLS 流不接入磁盘缓存（本应用中 `.m3u8` 均为直播流）：分片转瞬即逝且
-     * playlist 随直播窗口滚动，写入缓存只浪费 I/O，故直连上游工厂；点播
-     * （DASH / FLV / progressive）走 [dataSourceFactory]，按容量档位边播边缓存。
+     * 直播流不接入磁盘缓存：直播 HLS（`.m3u8`）分片转瞬即逝且 playlist 随窗口滚动，
+     * 直播 FLV / fMP4 也由调用方通过 [VideoPlayerOptions.enableMediaCache] = false 跳过缓存；
+     * 点播（DASH / FLV / progressive）走 [dataSourceFactory]，按容量档位边播边缓存。
      */
     private fun createMediaSource(url: String): MediaSource {
         val isHls =
@@ -219,7 +223,7 @@ class ExoMediaPlayer(
                 .trim()
                 .lowercase(Locale.US)
                 .endsWith(".m3u8")
-        val factory = if (isHls) upstreamDataSourceFactory else dataSourceFactory
+        val factory = resolvedDataSourceFactory(isHls)
         return if (isHls) {
             HlsMediaSource
                 .Factory(factory)
@@ -230,6 +234,14 @@ class ExoMediaPlayer(
                 .createMediaSource(MediaItem.fromUri(url))
         }
     }
+
+    /**
+     * 根据流类型与会话缓存配置选择数据源工厂。
+     *
+     * HLS（`.m3u8`）或显式禁用缓存的会话始终走直连上游工厂。
+     */
+    internal fun resolvedDataSourceFactory(isHls: Boolean): DataSource.Factory =
+        if (isHls || !options.enableMediaCache) upstreamDataSourceFactory else dataSourceFactory
 
     override fun prepare() {
         mMediaSource?.let {

@@ -1,5 +1,6 @@
 package dev.frost819.newbv.app.viewmodel.live
 
+import android.content.Context
 import androidx.compose.runtime.MutableState
 import androidx.lifecycle.viewModelScope
 import com.google.common.truth.Truth.assertThat
@@ -17,11 +18,14 @@ import dev.frost819.newbv.biliapi.repositories.LiveQuality
 import dev.frost819.newbv.biliapi.repositories.LiveRepository
 import dev.frost819.newbv.player.AbstractVideoPlayer
 import dev.frost819.newbv.player.VideoPlayerListener
+import dev.frost819.newbv.player.VideoPlayerOptions
+import dev.frost819.newbv.player.impl.exo.ExoMediaPlayer
 import dev.frost819.newbv.player.impl.exo.ExoPlayerFactory
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.slot
 import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -431,6 +435,18 @@ class LivePlayerViewModelTest {
         viewModel.loadLive(roomId = 1L)
 
         verify { danmakuFilterRepository.prefetch() }
+    }
+
+    @Test
+    fun `initVideoPlayer disables media disk cache for live playback`() {
+        val context = mockk<Context>(relaxed = true)
+        val createdPlayer = mockk<ExoMediaPlayer>(relaxed = true)
+        val optionsSlot = slot<VideoPlayerOptions>()
+        every { exoPlayerFactory.create(context, capture(optionsSlot)) } returns createdPlayer
+
+        viewModel.initVideoPlayer(context)
+
+        assertThat(optionsSlot.captured.enableMediaCache).isFalse()
     }
 
     // ── Helpers ──────────────────────────────────────────────
